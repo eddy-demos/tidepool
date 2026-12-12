@@ -1,0 +1,108 @@
+# Depot CI workflow. Depot CI reads GitHub Actions syntax from .depot/workflows/.
+# Five jobs run concurrently on the smallest Depot sandbox (2 vCPU / 8 GB),
+# then a cheap gate job reports a single pass/fail.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (ESLint)
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
+  format:
+    name: Format (Prettier)
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+
+  typecheck:
+    name: Typecheck (tsc)
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  test:
+    name: Unit + API tests
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - name: Run tests with coverage
+        run: npm run test:coverage | tee test-output.txt
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "### Test results"
+            echo '```'
+            grep -E '^ℹ (tests|pass|fail|duration_ms)' test-output.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build + smoke test
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Boot the compiled server and hit it over HTTP
+        run: npm run smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidepool-dist
+          path: dist/
+          retention-days: 3
+
+  ci-ok:
+    name: CI passed
+    needs: [lint, format, typecheck, test, build]
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "All checks passed for ${{ github.sha }}"
